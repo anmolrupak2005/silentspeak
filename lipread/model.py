@@ -15,10 +15,11 @@ from lipread.features import SEQUENCE_FEATURE_DIM, build_sequence
 
 
 class LipReader(nn.Module):
-    """Bidirectional LSTM with temporal attention pooling for lip-reading.
+    """1D-CNN + Bidirectional LSTM with temporal attention pooling for lip-reading.
 
     Architecture:
       Linear(214 -> 128) + LayerNorm + GELU + Dropout(0.1)
+      -> Residual 1D-CNN temporal front-end (Conv1d k=3 -> GELU -> Dropout(0.2) -> Conv1d k=3 + residual + LayerNorm)
       -> 2-layer Bidirectional LSTM (hidden_size=128, dropout=0.3)
       -> Attention pooling: Linear(256 -> 1), softmax over time, weighted sum
       -> Dropout(0.3)
@@ -32,6 +33,7 @@ class LipReader(nn.Module):
         hidden_size: int = 128,
         num_layers: int = 2,
         proj_dropout: float = 0.1,
+        cnn_dropout: float = 0.2,
         lstm_dropout: float = 0.3,
         head_dropout: float = 0.3,
     ) -> None:
@@ -47,6 +49,16 @@ class LipReader(nn.Module):
             nn.GELU(),
             nn.Dropout(proj_dropout),
         )
+
+        # Lightweight residual 1D-CNN front-end for local viseme / motion transitions
+        self.temporal_conv = nn.Sequential(
+            nn.Conv1d(hidden_size, hidden_size, kernel_size=3, padding=1),
+            nn.GELU(),
+            nn.Dropout(cnn_dropout),
+            nn.Conv1d(hidden_size, hidden_size, kernel_size=3, padding=1),
+            nn.Dropout(cnn_dropout),
+        )
+        self.temporal_norm = nn.LayerNorm(hidden_size)
 
         self.lstm = nn.LSTM(
             input_size=hidden_size,
@@ -73,6 +85,8 @@ class LipReader(nn.Module):
             Logits of shape (batch, num_classes).
         """
         h = self.input_proj(x)  # (B, T, 128)
+        conv_out = self.temporal_conv(h.transpose(1, 2)).transpose(1, 2)  # (B, T, 128)
+        h = self.temporal_norm(h + conv_out)
         lstm_out, _ = self.lstm(h)  # (B, T, 256)
         attn_scores = self.attn(lstm_out)  # (B, T, 1)
         attn_weights = torch.softmax(attn_scores, dim=1)  # (B, T, 1)

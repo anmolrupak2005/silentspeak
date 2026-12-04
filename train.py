@@ -86,16 +86,20 @@ def load_dataset(
 
 
 def _baseline_features(clips: list[np.ndarray]) -> np.ndarray:
-    """Compute [mean, std, min, max] over time for the 107 raw frame features (428 dims)."""
+    """Compute movement-only [std, min, max] over time of mean-centred 107 features (321 dims).
+
+    Subtracting each clip's temporal mean matches build_sequence() so the baseline
+    cannot rely on static resting-pose or session-level blendshape drift.
+    """
     feats = []
     for frames in clips:
+        centered = frames - frames.mean(axis=0, keepdims=True)
         feats.append(
             np.concatenate(
                 [
-                    frames.mean(axis=0),
-                    frames.std(axis=0),
-                    frames.min(axis=0),
-                    frames.max(axis=0),
+                    centered.std(axis=0),
+                    centered.min(axis=0),
+                    centered.max(axis=0),
                 ]
             )
         )
@@ -319,7 +323,7 @@ def train_pipeline(
     ).to(device)
 
     optimizer = torch.optim.AdamW(model.parameters(), lr=2e-3, weight_decay=1e-3)
-    criterion = nn.CrossEntropyLoss(label_smoothing=0.1)
+    criterion = nn.CrossEntropyLoss(label_smoothing=0.05)
     scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(
         optimizer,
         mode="min",
@@ -466,7 +470,7 @@ def train_pipeline(
         "",
         "Test Set Comparison",
         "-" * 60,
-        f"Baseline (LogisticRegression): accuracy = {base_acc:.4f}, macro F1 = {base_f1:.4f}",
+        f"Baseline (LogisticRegression, movement-only): accuracy = {base_acc:.4f}, macro F1 = {base_f1:.4f}",
         f"BiLSTM + Attention (LipReader): accuracy = {lstm_acc:.4f}, macro F1 = {lstm_f1:.4f}",
         f"BiLSTM test loss: {test_loss:.4f}",
         f"Average inference time per clip: {infer_ms:.3f} ms",

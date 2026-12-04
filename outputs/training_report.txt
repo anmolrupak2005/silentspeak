@@ -1,0 +1,40 @@
+SilentSpeak Training Report
+============================================================
+Total clips: 472 (train=330, val=71, test=71)
+Classes (11): idle, open, close, next, back, play, stop, up, down, yes, no
+Sequence length: 30 | Clip seconds: 1.5
+Best epoch: 16 (val_acc=0.9155, val_loss=0.6359)
+
+Test Set Comparison
+------------------------------------------------------------
+Baseline (LogisticRegression, movement-only): accuracy = 0.8310, macro F1 = 0.8271
+BiLSTM + Attention (LipReader): accuracy = 0.8451, macro F1 = 0.8457
+BiLSTM test loss: 0.8401
+Average inference time per clip: 1.566 ms
+
+BiLSTM Classification Report
+------------------------------------------------------------
+precision    recall  f1-score   support
+
+        idle     1.0000    1.0000    1.0000         6
+        open     0.7143    0.8333    0.7692         6
+       close     0.7778    0.8750    0.8235         8
+        next     1.0000    0.6667    0.8000         6
+        back     0.8571    1.0000    0.9231         6
+        play     1.0000    0.8333    0.9091         6
+        stop     0.8333    0.8333    0.8333         6
+          up     0.8333    0.7143    0.7692         7
+        down     0.7778    1.0000    0.8750         7
+         yes     0.7500    0.8571    0.8000         7
+          no     1.0000    0.6667    0.8000         6
+
+    accuracy                         0.8451        71
+   macro avg     0.8676    0.8436    0.8457        71
+weighted avg     0.8617    0.8451    0.8437        71
+
+Saved Artifacts
+------------------------------------------------------------
+Model bundle:     /Users/anmolrupak/.gemini/antigravity/scratch/silentspeak/models/lipreader.pt
+Confusion matrix: /Users/anmolrupak/.gemini/antigravity/scratch/silentspeak/outputs/confusion_matrix.png
+Training curves:  /Users/anmolrupak/.gemini/antigravity/scratch/silentspeak/outputs/training_curves.png
+Report file:      /Users/anmolrupak/.gemini/antigravity/scratch/silentspeak/outputs/training_report.txt

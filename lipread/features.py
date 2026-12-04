@@ -9,10 +9,12 @@ import numpy as np
 from lipread.config import (
     INNER_LIP_IDX,
     LEFT_EYE_CORNER_IDX,
+    LEFT_MOUTH_CORNER_IDX,
     LIP_IDX,
     LOWER_INNER_LIP_IDX,
     OUTER_LIP_IDX,
     RIGHT_EYE_CORNER_IDX,
+    RIGHT_MOUTH_CORNER_IDX,
     UPPER_INNER_LIP_IDX,
 )
 
@@ -92,12 +94,49 @@ def _eye_vector_and_distance(points: np.ndarray) -> tuple[np.ndarray, float]:
     return vec, max(dist, 1e-6)
 
 
+PUCKER_ACTIVITY_WEIGHT = 0.15
+
+
 def mouth_open_ratio(points: np.ndarray) -> float:
     """Return distance between inner lip landmarks 13 and 14 divided by eye distance."""
     _, eye_dist = _eye_vector_and_distance(points)
     p13 = np.asarray(points[UPPER_INNER_LIP_IDX], dtype=np.float64)
     p14 = np.asarray(points[LOWER_INNER_LIP_IDX], dtype=np.float64)
     return float(np.linalg.norm(p13 - p14) / eye_dist)
+
+
+def mouth_width_ratio(points: np.ndarray) -> float:
+    """Return distance between outer mouth corners 61 and 291 divided by eye distance."""
+    _, eye_dist = _eye_vector_and_distance(points)
+    p61 = np.asarray(points[LEFT_MOUTH_CORNER_IDX], dtype=np.float64)
+    p291 = np.asarray(points[RIGHT_MOUTH_CORNER_IDX], dtype=np.float64)
+    return float(np.linalg.norm(p61 - p291) / eye_dist)
+
+
+def lip_activity_signals(
+    points: np.ndarray,
+    blendshapes: Mapping[str, float] | None = None,
+) -> tuple[float, float, float]:
+    """Return (mouth_open_ratio, mouth_width_ratio, mouthPucker) for lip VAD."""
+    open_r = mouth_open_ratio(points)
+    width_r = mouth_width_ratio(points)
+    pucker = float((blendshapes or {}).get("mouthPucker", 0.0))
+    return open_r, width_r, pucker
+
+
+def combined_lip_activity(
+    open_ratios: list[float] | np.ndarray,
+    width_ratios: list[float] | np.ndarray,
+    puckers: list[float] | np.ndarray,
+    pucker_weight: float = PUCKER_ACTIVITY_WEIGHT,
+) -> float:
+    """Combine vertical opening, horizontal width, and pucker std over a window."""
+    if len(open_ratios) < 2:
+        return 0.0
+    std_open = float(np.std(open_ratios))
+    std_width = float(np.std(width_ratios))
+    std_pucker = float(np.std(puckers)) * float(pucker_weight)
+    return float(np.sqrt(std_open * std_open + std_width * std_width + std_pucker * std_pucker))
 
 
 def frame_features(
@@ -229,6 +268,24 @@ def mirror(frames: np.ndarray) -> np.ndarray:
     return out[0] if is_1d else out
 
 
+def _speed_warp(frames: np.ndarray, alpha: float) -> np.ndarray:
+    """Smoothly warp playback speed along time via monotonic quadratic mapping.
+
+    Maps t in [0, 1] -> t + alpha * t * (1 - t) (strictly increasing for |alpha| < 1),
+    speeding up the first half and slowing the second half (or vice versa).
+    """
+    n_frames = len(frames)
+    if n_frames <= 2 or abs(alpha) < 1e-6:
+        return frames
+    src_t = np.linspace(0.0, 1.0, num=n_frames, dtype=np.float64)
+    dst_t = np.clip(src_t + alpha * src_t * (1.0 - src_t), 0.0, 1.0)
+    idx_hi = np.clip(np.searchsorted(src_t, dst_t, side="right"), 1, n_frames - 1)
+    idx_lo = idx_hi - 1
+    denom = src_t[idx_hi] - src_t[idx_lo]
+    w = ((dst_t - src_t[idx_lo]) / denom)[:, None].astype(np.float32)
+    return ((1.0 - w) * frames[idx_lo] + w * frames[idx_hi]).astype(np.float32)
+
+
 def augment(
     frames: np.ndarray,
     rng: np.random.Generator | None = None,
@@ -236,6 +293,7 @@ def augment(
     """Apply realistic temporal and geometric augmentations to an (N, 107) clip.
 
     - Crop up to 10% from each end
+    - Smooth monotonic speed-warp along time
     - Randomly drop ~10% of frames
     - Scale lip coordinates by 0.92..1.08
     - Add small Gaussian noise
@@ -257,17 +315,22 @@ def augment(
         if end - start >= 2:
             out = out[start:end]
 
-    # 2. Randomly drop ~10% of frames
+    # 2. Smooth speed-warp along time (faster onset / slower offset or vice versa)
+    if len(out) > 3:
+        warp_alpha = float(rng.uniform(-0.35, 0.35))
+        out = _speed_warp(out, warp_alpha)
+
+    # 3. Randomly drop ~10% of frames
     if len(out) > 3:
         keep_mask = rng.random(len(out)) >= 0.10
         if int(keep_mask.sum()) >= 2:
             out = out[keep_mask]
 
-    # 3. Scale coordinates by 0.92..1.08
+    # 4. Scale coordinates by 0.92..1.08
     scale = float(rng.uniform(0.92, 1.08))
     out[:, :NUM_COORD_FEATURES] *= scale
 
-    # 4. Add small Gaussian noise
+    # 5. Add small Gaussian noise
     coord_noise = rng.normal(0.0, 0.003, size=out[:, :NUM_COORD_FEATURES].shape).astype(
         np.float32
     )
@@ -277,7 +340,7 @@ def augment(
     out[:, :NUM_COORD_FEATURES] += coord_noise
     out[:, NUM_COORD_FEATURES:] = np.clip(out[:, NUM_COORD_FEATURES:] + bs_noise, 0.0, 1.0)
 
-    # 5. Mirror with 50% chance
+    # 6. Mirror with 50% chance
     if rng.random() < 0.5:
         out = mirror(out)
 

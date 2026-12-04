@@ -16,6 +16,9 @@ models/*
 !models/.gitkeep
 outputs/*
 !outputs/.gitkeep
+!outputs/confusion_matrix.png
+!outputs/training_curves.png
+!outputs/training_report.txt
 debug_clips/
 
 # OS & IDE

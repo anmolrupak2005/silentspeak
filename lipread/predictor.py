@@ -9,6 +9,7 @@ from dataclasses import dataclass
 import numpy as np
 import torch
 
+from lipread.features import PUCKER_ACTIVITY_WEIGHT, combined_lip_activity
 from lipread.model import ModelBundle
 
 
@@ -29,13 +30,14 @@ class LivePredictor:
     """Segments silently mouthed words by lip activity and classifies one centered clip.
 
     Algorithm:
-      - activity = std(mouth_open_ratio) over the last 0.30 s.
+      - activity = combined std of (mouth_open_ratio, mouth_width_ratio, pucker)
+        over the last 0.30 s.
       - activity > gate (default 0.015) starts a word ("speaking").
       - 0.35 s of continuous stillness (activity <= gate) ends the word.
       - Words shorter than 0.20 s or movement longer than 2.50 s are discarded.
       - Once enough post-word frames exist, classifies ONE clip_seconds (1.5 s)
         window CENTRED on the detected word.
-      - Fires nothing for "idle" or confidence < threshold (default 0.85).
+      - Fires nothing for "idle" or confidence < threshold (default 0.75).
       - Enforces a 0.80 s cooldown after firing a command.
     """
 
@@ -43,13 +45,14 @@ class LivePredictor:
         self,
         bundle: ModelBundle,
         gate: float = 0.015,
-        threshold: float = 0.85,
+        threshold: float = 0.75,
         activity_window_s: float = 0.30,
         still_end_s: float = 0.35,
         min_word_s: float = 0.20,
         max_word_s: float = 2.50,
         cooldown_s: float = 0.80,
         idle_label: str = "idle",
+        pucker_weight: float = PUCKER_ACTIVITY_WEIGHT,
     ) -> None:
         self.bundle = bundle
         if hasattr(self.bundle, "model") and self.bundle.model is not None:
@@ -62,10 +65,12 @@ class LivePredictor:
         self.max_word_s = float(max_word_s)
         self.cooldown_s = float(cooldown_s)
         self.idle_label = idle_label
+        self.pucker_weight = float(pucker_weight)
 
         self._clip_seconds = float(bundle.clip_seconds)
         self._max_history_s = self.max_word_s + self._clip_seconds + 2.5
-        self._history: deque[tuple[float, np.ndarray, float]] = deque()
+        # Each entry: (timestamp, features, open_ratio, width_ratio, pucker)
+        self._history: deque[tuple[float, np.ndarray, float, float, float]] = deque()
 
         self._state: str = "still"
         self._word_start_t: float = 0.0
@@ -98,10 +103,15 @@ class LivePredictor:
 
     def _compute_activity(self, now: float) -> float:
         cutoff = now - self.activity_window_s
-        ratios = [r for t, _, r in self._history if t >= cutoff]
-        if len(ratios) < 2:
-            return 0.0
-        return float(np.std(ratios))
+        opens: list[float] = []
+        widths: list[float] = []
+        puckers: list[float] = []
+        for t, _, r_open, r_width, puck in self._history:
+            if t >= cutoff:
+                opens.append(r_open)
+                widths.append(r_width)
+                puckers.append(puck)
+        return combined_lip_activity(opens, widths, puckers, pucker_weight=self.pucker_weight)
 
     def _trim_history(self, now: float) -> None:
         cutoff = now - self._max_history_s
@@ -112,7 +122,7 @@ class LivePredictor:
         """Extract the centered clip window from history and run the model once."""
         window_frames = [
             feat
-            for t, feat, _ in self._history
+            for t, feat, _, _, _ in self._history
             if self._window_start_t <= t <= self._window_end_t
         ]
         if len(window_frames) < 2:
@@ -142,11 +152,13 @@ class LivePredictor:
         features: np.ndarray,
         open_ratio: float,
         timestamp: float | None = None,
+        width_ratio: float = 0.0,
+        pucker: float = 0.0,
     ) -> PredictorStep:
         """Process one tracked frame and return the current VAD state & any fired command."""
         now = time.perf_counter() if timestamp is None else float(timestamp)
         feat = np.asarray(features, dtype=np.float32)
-        self._history.append((now, feat, float(open_ratio)))
+        self._history.append((now, feat, float(open_ratio), float(width_ratio), float(pucker)))
         self._trim_history(now)
 
         activity = self._compute_activity(now)

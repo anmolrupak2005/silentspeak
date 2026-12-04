@@ -30,6 +30,7 @@ from lipread.features import (
     augment,
     build_sequence,
     frame_features,
+    lip_activity_signals,
     mirror,
     mouth_open_ratio,
     std_floor,
@@ -474,7 +475,7 @@ class TestSilentSpeakPipeline(unittest.TestCase):
             dbg_path = save_debug_clip(tmp_path / "debug_clips", probe_frames, 24.0, p_live_1, bundle.class_names)
             self.assertTrue(dbg_path.exists())
 
-            predictor = LivePredictor(bundle=bundle, gate=0.015, threshold=0.85)
+            predictor = LivePredictor(bundle=bundle, gate=0.015, threshold=0.75)
             stream_segments = ["idle", "next", "idle", "idle", "up", "idle", "idle"]
             fps = 24.0
             dt = 1.0 / fps
@@ -490,8 +491,17 @@ class TestSilentSpeakPipeline(unittest.TestCase):
                     fps=fps,
                     return_ratios=True,
                 )
+                pucker_idx = 80 + BLENDSHAPE_NAMES.index("mouthPucker")
                 for feat, ratio in zip(seg_frames, seg_ratios):
-                    step = predictor.update(feat, float(ratio), timestamp=t)
+                    width_r = float(np.linalg.norm(feat[0:2] - feat[20:22]))
+                    pucker = float(feat[pucker_idx])
+                    step = predictor.update(
+                        feat,
+                        float(ratio),
+                        timestamp=t,
+                        width_ratio=width_r,
+                        pucker=pucker,
+                    )
                     if step.fired_command is not None:
                         fired.append(step.fired_command)
                     t += dt
@@ -562,8 +572,8 @@ class TestSilentSpeakPipeline(unittest.TestCase):
             t += dt
         self.assertEqual(fired_long, [], "Continuous talking (>2.5 s) should not fire a command.")
 
-        # 2. Confidence below 0.85 must NOT fire
-        pred_lowconf = LivePredictor(bundle=_DummyBundle(np.array([0.20, 0.80], dtype=np.float32)))
+        # 2. Confidence below default 0.75 threshold must NOT fire
+        pred_lowconf = LivePredictor(bundle=_DummyBundle(np.array([0.30, 0.70], dtype=np.float32)))
         t = 0.0
         fired_low: list[str] = []
         for i in range(int(1.0 * fps)):
@@ -582,9 +592,41 @@ class TestSilentSpeakPipeline(unittest.TestCase):
             if step.fired_command:
                 fired_low.append(step.fired_command)
             t += dt
-        self.assertEqual(fired_low, [], "Confidence < 0.85 should not fire a command.")
+        self.assertEqual(fired_low, [], "Confidence < 0.75 should not fire a command.")
 
-        # 3. Idle prediction must NOT fire even at 99% confidence
+        # 3. Pure lip pucker + width change (closed jaw, open_ratio constant) MUST trigger combined VAD
+        pred_pucker = LivePredictor(bundle=_DummyBundle(np.array([0.05, 0.95], dtype=np.float32)))
+        t = 0.0
+        fired_pucker: list[str] = []
+        for i in range(int(1.0 * fps)):
+            step = pred_pucker.update(dummy_feat, 0.01, timestamp=t, width_ratio=0.55, pucker=0.05)
+            if step.fired_command:
+                fired_pucker.append(step.fired_command)
+            t += dt
+        for i in range(int(0.7 * fps)):
+            env = float(np.sin(np.pi * i / (0.7 * fps)))
+            step = pred_pucker.update(
+                dummy_feat,
+                0.01,  # jaw stays closed
+                timestamp=t,
+                width_ratio=0.55 - 0.10 * env,
+                pucker=0.05 + 0.55 * env,
+            )
+            if step.fired_command:
+                fired_pucker.append(step.fired_command)
+            t += dt
+        for i in range(int(1.8 * fps)):
+            step = pred_pucker.update(dummy_feat, 0.01, timestamp=t, width_ratio=0.55, pucker=0.05)
+            if step.fired_command:
+                fired_pucker.append(step.fired_command)
+            t += dt
+        self.assertEqual(
+            fired_pucker,
+            ["next"],
+            "Combined lip activity (width + pucker) should detect closed-jaw words.",
+        )
+
+        # 4. Idle prediction must NOT fire even at 99% confidence
         pred_idle = LivePredictor(bundle=_DummyBundle(np.array([0.99, 0.01], dtype=np.float32)))
         t = 0.0
         fired_idle: list[str] = []

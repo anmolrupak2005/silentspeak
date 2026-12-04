@@ -21,7 +21,12 @@ from lipread.config import (
     run_action,
 )
 from lipread.face_tracker import FaceTracker, draw_mouth
-from lipread.features import build_sequence, frame_features, mouth_open_ratio
+from lipread.features import (
+    build_sequence,
+    combined_lip_activity,
+    frame_features,
+    lip_activity_signals,
+)
 from lipread.model import ModelBundle, load_bundle
 from lipread.predictor import LivePredictor
 
@@ -216,7 +221,7 @@ def run_live(
     mode: str = "auto",
     control: bool = False,
     gate: float = 0.015,
-    threshold: float = 0.85,
+    threshold: float = 0.75,
     camera_index: int = 0,
     model_path: Path = MODEL_BUNDLE_PATH,
     landmarker_path: Path = FACE_LANDMARKER_PATH,
@@ -238,7 +243,7 @@ def run_live(
     cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
 
     fps_times: deque[float] = deque(maxlen=30)
-    ratio_history: deque[tuple[float, float]] = deque()
+    signal_history: deque[tuple[float, float, float, float]] = deque()
 
     # Clip mode state machine (mirrors collect.py: IDLE -> GET_READY 0.8s -> SPEAK 1.5s)
     clip_state = "IDLE"  # IDLE | GET_READY | SPEAK
@@ -298,19 +303,29 @@ def run_live(
                 activity = 0.0
                 feat: np.ndarray | None = None
                 open_r = 0.0
+                width_r = 0.0
+                pucker = 0.0
                 clip_stage: str | None = None
                 clip_progress: float | None = None
 
                 if has_face:
                     last_face_t = now
                     feat = frame_features(tracked["points"], tracked["blendshapes"])
-                    open_r = mouth_open_ratio(tracked["points"])
+                    open_r, width_r, pucker = lip_activity_signals(
+                        tracked["points"], tracked["blendshapes"]
+                    )
                     mouth_box = draw_mouth(frame, tracked["points"])
 
                 if mode == "auto":
                     state = predictor.state
                     if has_face and feat is not None:
-                        step = predictor.update(feat, open_r, timestamp=now)
+                        step = predictor.update(
+                            feat,
+                            open_r,
+                            timestamp=now,
+                            width_ratio=width_r,
+                            pucker=pucker,
+                        )
                         state = step.state
                         activity = step.activity
                         if step.last_probs is not None and step.last_probs is not last_probs:
@@ -321,13 +336,17 @@ def run_live(
                     elif (now - last_face_t) > 0.5:
                         predictor.reset()
                 else:
-                    # Clip mode: track lip motion for HUD; capture with GET_READY (0.8s) -> SPEAK (1.5s)
+                    # Clip mode: track combined lip motion for HUD; capture with GET_READY (0.8s) -> SPEAK (1.5s)
                     if has_face:
-                        ratio_history.append((now, open_r))
-                        while ratio_history and ratio_history[0][0] < now - 0.30:
-                            ratio_history.popleft()
-                        if len(ratio_history) >= 2:
-                            activity = float(np.std([r for _, r in ratio_history]))
+                        signal_history.append((now, open_r, width_r, pucker))
+                        while signal_history and signal_history[0][0] < now - 0.30:
+                            signal_history.popleft()
+                        if len(signal_history) >= 2:
+                            activity = combined_lip_activity(
+                                [o for _, o, _, _ in signal_history],
+                                [w_r for _, _, w_r, _ in signal_history],
+                                [p for _, _, _, p in signal_history],
+                            )
 
                     if clip_state == "GET_READY":
                         elapsed = now - clip_state_start
@@ -464,8 +483,8 @@ def main() -> None:
     parser.add_argument(
         "--threshold",
         type=float,
-        default=0.85,
-        help="Minimum confidence threshold to fire a command (default: 0.85)",
+        default=0.75,
+        help="Minimum confidence threshold to fire a command (default: 0.75)",
     )
     parser.add_argument("--camera", type=int, default=0, help="Webcam index (default: 0)")
     parser.add_argument("--model", type=Path, default=MODEL_BUNDLE_PATH, help="Path to lipreader.pt")
