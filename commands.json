@@ -1,0 +1,91 @@
+{
+  "clip_seconds": 1.5,
+  "seq_len": 30,
+  "commands": [
+    {
+      "key": "0",
+      "name": "idle",
+      "action": null
+    },
+    {
+      "key": "1",
+      "name": "open",
+      "action": {
+        "type": "url",
+        "value": "https://www.google.com"
+      }
+    },
+    {
+      "key": "2",
+      "name": "close",
+      "action": {
+        "type": "key",
+        "value": "esc"
+      }
+    },
+    {
+      "key": "3",
+      "name": "next",
+      "action": {
+        "type": "key",
+        "value": "right"
+      }
+    },
+    {
+      "key": "4",
+      "name": "back",
+      "action": {
+        "type": "key",
+        "value": "left"
+      }
+    },
+    {
+      "key": "5",
+      "name": "play",
+      "action": {
+        "type": "key",
+        "value": "space"
+      }
+    },
+    {
+      "key": "6",
+      "name": "stop",
+      "action": {
+        "type": "key",
+        "value": "space"
+      }
+    },
+    {
+      "key": "7",
+      "name": "up",
+      "action": {
+        "type": "key",
+        "value": "volumeup"
+      }
+    },
+    {
+      "key": "8",
+      "name": "down",
+      "action": {
+        "type": "key",
+        "value": "volumedown"
+      }
+    },
+    {
+      "key": "9",
+      "name": "yes",
+      "action": {
+        "type": "key",
+        "value": "enter"
+      }
+    },
+    {
+      "key": "n",
+      "name": "no",
+      "action": {
+        "type": "key",
+        "value": "backspace"
+      }
+    }
+  ]
+}
