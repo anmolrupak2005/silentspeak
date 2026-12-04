@@ -135,6 +135,11 @@ python live.py
 python live.py --control
 ```
 
+### Control Spotify directly (`--spotify`, works unfocused on macOS)
+```bat
+python live.py --mode auto --control --spotify
+```
+
 ### Clip mode (press `SPACE`, then mouth one word)
 ```bat
 python live.py --mode clip

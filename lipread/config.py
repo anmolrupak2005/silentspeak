@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
 import webbrowser
 from dataclasses import dataclass
 from pathlib import Path
@@ -85,8 +87,103 @@ def load_config(path: str | Path | None = None) -> AppConfig:
     )
 
 
+SPOTIFY_ACTIONS: dict[str, dict[str, Any]] = {
+    "open": {"type": "spotify", "value": "open"},
+    "close": {"type": "spotify", "value": "pause"},
+    "next": {"type": "spotify", "value": "next"},
+    "back": {"type": "spotify", "value": "previous"},
+    "play": {"type": "spotify", "value": "play"},
+    "stop": {"type": "spotify", "value": "pause"},
+    "up": {"type": "spotify", "value": "volumeup"},
+    "down": {"type": "spotify", "value": "volumedown"},
+    "yes": {"type": "spotify", "value": "playpause"},
+    "no": {"type": "spotify", "value": "previous"},
+}
+
+
+def _run_osascript(script: str) -> bool:
+    """Run an AppleScript snippet on macOS and return True on success."""
+    proc = subprocess.run(
+        ["osascript", "-e", script],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0 and proc.stderr.strip():
+        print(f"osascript warning: {proc.stderr.strip()}")
+    return proc.returncode == 0
+
+
+def _macos_adjust_system_volume(delta: int) -> bool:
+    """Adjust macOS system output volume by delta (-100..100)."""
+    script = (
+        f"set v to (output volume of (get volume settings)) + ({int(delta)})\n"
+        "if v > 100 then set v to 100\n"
+        "if v < 0 then set v to 0\n"
+        "set volume output volume v"
+    )
+    return _run_osascript(script)
+
+
+def _run_spotify_action(cmd: str) -> bool:
+    """Control Spotify directly (AppleScript on macOS works even when unfocused)."""
+    cmd = cmd.lower()
+    if sys.platform == "darwin":
+        scripts = {
+            "open": 'tell application "Spotify" to activate',
+            "play": 'tell application "Spotify" to play',
+            "pause": 'tell application "Spotify" to pause',
+            "playpause": 'tell application "Spotify" to playpause',
+            "next": 'tell application "Spotify" to next track',
+            "previous": 'tell application "Spotify" to previous track',
+            "volumeup": (
+                'tell application "Spotify"\n'
+                "  set v to sound volume + 15\n"
+                "  if v > 100 then set v to 100\n"
+                "  set sound volume to v\n"
+                "end tell"
+            ),
+            "volumedown": (
+                'tell application "Spotify"\n'
+                "  set v to sound volume - 15\n"
+                "  if v < 0 then set v to 0\n"
+                "  set sound volume to v\n"
+                "end tell"
+            ),
+        }
+        if cmd not in scripts:
+            raise ValueError(f"Unsupported Spotify action: {cmd!r}")
+        return _run_osascript(scripts[cmd])
+
+    # Windows / Linux fallback via media keys & web player
+    if cmd == "open":
+        webbrowser.open("https://open.spotify.com")
+        return True
+    import pyautogui
+
+    key_map = {
+        "play": "playpause",
+        "pause": "playpause",
+        "playpause": "playpause",
+        "next": "nexttrack",
+        "previous": "prevtrack",
+        "volumeup": "volumeup",
+        "volumedown": "volumedown",
+    }
+    if cmd not in key_map:
+        raise ValueError(f"Unsupported Spotify action: {cmd!r}")
+    pyautogui.press(key_map[cmd])
+    return True
+
+
 def run_action(action: dict[str, Any] | None) -> bool:
-    """Execute a command action via webbrowser or PyAutoGUI.
+    """Execute a command action via webbrowser, macOS AppleScript, or PyAutoGUI.
+
+    Supported action types:
+      - "url": open URL in default browser
+      - "key": press a key (uses native macOS volume AppleScript for volumeup/volumedown)
+      - "hotkey": press a key combination list, e.g. ["command", "right"]
+      - "spotify": control Spotify directly (works even when unfocused on macOS)
 
     Returns True if an action was executed, False if action is None.
     """
@@ -102,7 +199,24 @@ def run_action(action: dict[str, Any] | None) -> bool:
         webbrowser.open(str(value))
         return True
 
+    if action_type == "spotify":
+        return _run_spotify_action(str(value))
+
+    if action_type == "hotkey":
+        import pyautogui
+
+        keys = [str(k) for k in value] if isinstance(value, (list, tuple)) else [str(value)]
+        pyautogui.hotkey(*keys)
+        return True
+
     if action_type == "key":
+        key_name = str(value).lower()
+        # PyAutoGUI virtual keycodes 72/73 do not change system volume on modern macOS
+        if sys.platform == "darwin" and key_name == "volumeup":
+            return _macos_adjust_system_volume(+10)
+        if sys.platform == "darwin" and key_name == "volumedown":
+            return _macos_adjust_system_volume(-10)
+
         import pyautogui
 
         pyautogui.press(str(value))

@@ -17,6 +17,7 @@ from lipread.config import (
     FACE_LANDMARKER_PATH,
     MODEL_BUNDLE_PATH,
     PROJECT_ROOT,
+    SPOTIFY_ACTIONS,
     load_config,
     run_action,
 )
@@ -89,6 +90,7 @@ def _draw_live_hud(
     canvas: np.ndarray,
     mode: str,
     control_enabled: bool,
+    spotify_mode: bool,
     state: str,
     activity: float,
     gate: float,
@@ -120,7 +122,8 @@ def _draw_live_hud(
     }
     state_color = state_colors.get(state, (255, 255, 255))
 
-    ctrl_badge = "CONTROL: ON" if control_enabled else "CONTROL: OFF (preview)"
+    profile_tag = " [SPOTIFY]" if spotify_mode else ""
+    ctrl_badge = f"CONTROL: ON{profile_tag}" if control_enabled else f"CONTROL: OFF{profile_tag} (preview)"
     ctrl_color = (70, 255, 130) if control_enabled else (180, 190, 210)
     cv2.putText(
         canvas,
@@ -220,6 +223,7 @@ def _draw_live_hud(
 def run_live(
     mode: str = "auto",
     control: bool = False,
+    spotify: bool = False,
     gate: float = 0.015,
     threshold: float = 0.75,
     camera_index: int = 0,
@@ -267,13 +271,15 @@ def run_live(
         recognized_until = now_t + 2.0
 
         spec = cfg.by_name.get(cmd_name)
-        if spec is None or spec.action is None:
+        action = SPOTIFY_ACTIONS.get(cmd_name) if spotify else (spec.action if spec is not None else None)
+        if action is None:
             action_toast = f"Recognised: {cmd_name} ({conf * 100:.1f}%)"
         elif control:
-            run_action(spec.action)
-            action_toast = f"ACTION RUN: {cmd_name} -> {spec.action['type']}:{spec.action['value']}"
+            ok_run = run_action(action)
+            status = "ACTION RUN" if ok_run else "ACTION FAILED"
+            action_toast = f"{status}: {cmd_name} -> {action['type']}:{action['value']}"
         else:
-            action_toast = f"PREVIEW: {cmd_name} -> {spec.action['type']}:{spec.action['value']} (pass --control to execute)"
+            action_toast = f"PREVIEW: {cmd_name} -> {action['type']}:{action['value']} (pass --control to execute)"
         toast_until = now_t + 2.5
         print(action_toast)
 
@@ -428,6 +434,7 @@ def run_live(
                     canvas=frame,
                     mode=mode,
                     control_enabled=control,
+                    spotify_mode=spotify,
                     state=state,
                     activity=activity,
                     gate=gate,
@@ -475,6 +482,11 @@ def main() -> None:
         help="Execute command actions from commands.json (off by default for safety)",
     )
     parser.add_argument(
+        "--spotify",
+        action="store_true",
+        help="Use native Spotify controls (play/pause, next/prev track, Spotify volume; works unfocused on macOS)",
+    )
+    parser.add_argument(
         "--gate",
         type=float,
         default=0.015,
@@ -508,6 +520,7 @@ def main() -> None:
     run_live(
         mode=args.mode,
         control=args.control,
+        spotify=args.spotify,
         gate=args.gate,
         threshold=args.threshold,
         camera_index=args.camera,
